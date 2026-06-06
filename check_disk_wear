@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Nagios plugin to check SSD/NVMe wear limits
+# Warning at 80% life consumed, Critical at 90%
+
+WARN=80
+CRIT=90
+
+EXIT_STATUS=0
+OUTPUT_TEXT=""
+
+# 1. Check NVMe Wear (/dev/nvme0n1)
+if [ -b "/dev/nvme0n1" ]; then
+    NVME_USED=$(/usr/sbin/smartctl -a /dev/nvme0n1 | awk -F': ' '/Percentage Used/ {print $2}' | tr -d '%[:space:]')
+    if [ -n "$NVME_USED" ]; then
+        OUTPUT_TEXT+="nvme0n1: ${NVME_USED}% used; "
+        if [ "$NVME_USED" -ge "$CRIT" ]; then EXIT_STATUS=2
+        elif [ "$NVME_USED" -ge "$WARN" ] && [ "$EXIT_STATUS" -lt 2 ]; then EXIT_STATUS=1; fi
+    fi
+fi
+
+# 2. Check SATA SSDs (/dev/sda and /dev/sdb)
+for dev in sda sdb; do
+    if [ -b "/dev/$dev" ]; then
+        # Check standard attributes: 177 (Wear Leveling Count) or 233 (Media Wearout Indicator)
+        WEAR_RAW=$(/usr/sbin/smartctl -A "/dev/$dev" | awk '$1 == 177 || $1 == 233 {print $4}')
+        
+        if [ -n "$WEAR_RAW" ]; then
+            # SATA values generally scale backward (100% healthy down to 0% health remaining)
+            HEALTH_LEFT=$WEAR_RAW
+            CONSUMED=$((100 - HEALTH_LEFT))
+            OUTPUT_TEXT+="${dev}: ${CONSUMED}% used; "
+            
+            if [ "$CONSUMED" -ge "$CRIT" ]; then EXIT_STATUS=2
+            elif [ "$CONSUMED" -ge "$WARN" ] && [ "$EXIT_STATUS" -lt 2 ]; then EXIT_STATUS=1; fi
+        fi
+    fi
+done
+
+# Format output for Nagios
+if [ $EXIT_STATUS -eq 2 ]; then
+    echo "CRITICAL - SSD Wear Limit Exceeded! Details: $OUTPUT_TEXT"
+elif [ $EXIT_STATUS -eq 1 ]; then
+    echo "WARNING - SSD Wear approaching limit. Details: $OUTPUT_TEXT"
+else
+    echo "OK - All SSD life indicators healthy. Details: $OUTPUT_TEXT"
+fi
+
+exit "$EXIT_STATUS"
+

@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Nagios plugin to check ZFS disk read/write/checksum errors
+
+POOL_NAME="mypool"
+ZPOOL_STATUS=$(/usr/sbin/zpool status "$POOL_NAME" 2>&1)
+
+if [ $? -ne 0 ]; then
+    echo "CRITICAL - Pool $POOL_NAME not found or command failed!"
+    exit 2
+fi
+
+# Extract lines corresponding to devices and check for non-zero READ, WRITE, or CKSUM errors
+# Matches lines containing standard disk labels (e.g., sda2, nvme0n1p1, disk IDs)
+ERRORS=$(echo "$ZPOOL_STATUS" | awk '/^[[:space:]]+(sd[a-z][0-9]*|nvme[0-9]n[0-9]p[0-9]|da[0-9]|ata-|wwn-)/ { if ($3 != 0 || $4 != 0 || $5 != 0) print $1": R="$3" W="$4" Chk="$5 }')
+
+if [ -n "$ERRORS" ]; then
+    # Clean up whitespace and join matches into a single status line
+    ERR_MSG=$(echo "$ERRORS" | tr '\n' ', ' | sed 's/,$//')
+    echo "CRITICAL - Disk errors detected: $ERR_MSG"
+    exit 2
+fi
+
+# Check for overall uncorrectable data errors
+DATA_ERR=$(echo "$ZPOOL_STATUS" | grep -i "errors:" | grep -v "No known data errors")
+if [ -n "$DATA_ERR" ]; then
+    echo "CRITICAL - ZFS Pool has uncorrectable data errors!"
+    exit 2
+fi
+
+echo "OK - All ZFS pool devices have 0 Read/Write/Checksum errors."
+exit 0
+
